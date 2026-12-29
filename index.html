@@ -2,18 +2,43 @@
   body {
     margin: 0;
     padding: 0;
+  }
+
+  main {
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     align-items: center;
     justify-content: center;
     background-color: black;
     min-height: 100vh;
+    color: bisque;
+  }
+
+  fieldset {
+    border: none;
+  }
+
+  fieldset label {
+    display: block;
   }
 
   #viewport {
     border: 2px solid green;
   }
 </style>
-<canvas id="viewport"></canvas>
+<main>
+  <canvas id="viewport"></canvas>
+  <div>
+    <fieldset>
+      <label><input type="radio" name="render" value="wired" checked />Wired-Solid</label>
+      <label><input type="radio" name="render" value="sillhouette"/>Silhouette</label>
+      <label><input type="radio" name="render" value="solid"/>Solid</label>
+    </fieldset>
+    <label id="amb_lt"
+      ><input type="range" min="0.0" max="0.9" step="0.01" value="0.15" />
+      Light</label
+    >
+  </div>
+</main>
 <script src="penguin.js"></script>
 <script src="script.js"></script>

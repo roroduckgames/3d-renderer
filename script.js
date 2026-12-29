@@ -8,9 +8,24 @@ const height = 13 * scale;
 canvas.width = width;
 canvas.height = height;
 
-const BACKGROUND = "black";
-const FOREGROUND = "green";
-const BASE_SHADE = { r: 255, g: 255, b: 0 };
+const BACKGROUND = `rgb(255, 228, 196)`;
+const FOREGROUND = "black";
+const BASE_SHADE = { r: 255, g: 228, b: 196 };
+
+const render_e = {
+    "wired" : 0,
+    "sillhouette": 1,
+    "solid": 2
+};
+const FPS = 60;
+const dt = 1 / FPS;
+const lt = normalize({ x: 0, y: 1, z: 0 });
+
+let dz = 2;
+let angle = 0;
+
+let sel_method = render_e["wired"];
+let amb_lt = 0.15;
 
 function clear() {
   ctx.fillStyle = BACKGROUND;
@@ -32,7 +47,7 @@ function point({ x, y }) {
 }
 
 function line(p1, p2) {
-  ctx.lineWidth = 1;
+  ctx.lineWidth = 2;
   ctx.strokeStyle = FOREGROUND;
   ctx.beginPath();
   ctx.moveTo(p1.x, p1.y);
@@ -54,6 +69,48 @@ function face(f, fill) {
 
   ctx.fillStyle = fill;
   ctx.fill();
+}
+
+function faces_with_edges(f, fill, stroke) {
+  const sv = f.map((i) => screen(project(i)));
+
+  ctx.beginPath();
+  ctx.moveTo(sv[0].x, sv[0].y);
+
+  for (let i = 1; i < sv.length; i++) {
+    ctx.lineTo(sv[i].x, sv[i].y);
+  }
+
+  ctx.closePath();
+
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+function faces_with_sillhouette(f, fill) {
+  const sv = f.face.map((i) => screen(project(i)));
+
+  ctx.beginPath();
+  ctx.moveTo(sv[0].x, sv[0].y);
+
+  for (let i = 1; i < sv.length; i++) {
+    ctx.lineTo(sv[i].x, sv[i].y);
+  }
+
+  ctx.closePath();
+
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  for (e of f.visible_e) {
+    const a = f.indices.indexOf(e[0]);
+    const b = f.indices.indexOf(e[1]);
+    line(sv[a], sv[b]);
+  }
 }
 
 function shade(i) {
@@ -92,8 +149,12 @@ function rotate_yz({ x, y, z }, angle) {
   };
 }
 
+let init_a = {xy: 0, yz: 0, xz: 0};
+
 function init_rotate({ x, y, z }) {
-  const pt = rotate_yz(rotate_xy({ x, y, z }, Math.PI / 6), Math.PI / 6);
+  let pt = rotate_xy({x, y, z}, init_a.xy);
+  pt = rotate_yz(pt, init_a.yz);
+  pt = rotate_xz(pt, init_a.xz);
 
   return pt;
 }
@@ -130,62 +191,149 @@ function normal(f) {
   return normalize(cross(v1, v2));
 }
 
+function depth(f) {
+  return (f[0].z + f[1].z + f[2].z) / 3;
+}
+
 function is_visible(f) {
   return dot(normal(f), f[0]) < 0;
 }
 
 function brightness(f) {
-  const ambient = 0.15;
-  const shade = Math.max(dot(normal(f), lt), 0);
-  return ambient + (1 - ambient) * shade;
+    const shade = Math.max(dot(normal(f), lt), 0);
+    return (1-shade)*amb_lt+shade;
 }
 
 function transform(p) {
-  return translate_z(rotate_xz(p, angle), dz);
+    return translate_z(init_rotate(rotate_xz(p, angle)), dz);
 }
 
-const FPS = 60;
-const dt = 1 / FPS;
-const lt = normalize({ x: 0, y: 1, z: 0 });
-
-let dz = 2;
-let angle = 0;
+let paused = false;
 
 function frame() {
-  angle += Math.PI * dt;
+  if (!paused && !dragging) angle += Math.PI * dt;
   clear();
+  const edge_d = new Map();
+  const faces = [];
 
-  const edges = new Map();
-
-  //============================ Drawing Faces ==============================
+  //============================ Draw Data ==============================
   for (f of fs) {
     if (f.length !== 3) throw new Error("faces arent 3 sided");
 
     const ff = f.map((i) => transform(vs[i]));
     if (!is_visible(ff)) continue;
 
-    face(ff, shade(brightness(ff)));
+    faces.push({
+      indices: f,
+      face: ff,
+      normal: normal(ff),
+      depth: depth(ff),
+      visible_e: f.map((i, idx) => [f[idx], f[(idx + 1) % 3]]),
+    });
 
     for (let i = 0; i < f.length; i++) {
       const a = f[i];
       const b = f[(i + 1) % f.length];
 
       const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
-      if (edges.has(key)) edges.set(key, edges.get(key) + 1);
-      else edges.set(key, 1);
+      if (edge_d.has(key)) edge_d.set(key, edge_d.get(key) + 1);
+      else edge_d.set(key, 1);
     }
   }
 
-  //============================ Drawing Edges ===============================
-  /*for (const [key, count] of edges) {
-    if (count !== 1) continue;
-    const [a, b] = key.split(":").map(Number);
+  for (f of faces) {
+    f.visible_e = f.visible_e.filter(
+      (i) =>
+        edge_d.get(`${Math.min(i[0], i[1])}:${Math.max(i[0], i[1])}`) === 1,
+    );
+  }
+  faces.sort((a, b) => b.depth - a.depth);
 
-    let p1 = transform(vs[a]);
-    let p2 = transform(vs[b]);
-    line(screen(project(p1)), screen(project(p2)));
-  }*/
+  //============================ Wired-Solids ==============================
+  if (sel_method === render_e["wired"]) {
+    for (f of faces) {
+      faces_with_edges(f.face, BACKGROUND, FOREGROUND);
+    }
+  }
+
+  //============================ Sillhouette ===============================
+  if (sel_method === render_e["sillhouette"]) {
+    for (f of faces) {
+      faces_with_sillhouette(f, BACKGROUND);
+    }
+  }
+
+  //=============================== Solids =================================
+  if (sel_method === render_e["solid"]) {
+    for (f of faces) {
+      face(f.face, shade(brightness(f.face)));
+    }
+  }
   setTimeout(frame, 1000 / FPS);
 }
 
 setTimeout(frame, 1000 / FPS);
+
+
+//===============================Settings==================================
+function change_render_method(e){
+    sel_method = render_e[e.target.value];
+    if (sel_method===render_e["solid"]){
+	amb_lt_picker.style.visibility = "visible";
+    } else {
+	amb_lt_picker.style.visibility = "hidden";
+    }
+}
+
+function change_amb_lt(e) {
+    amb_lt = e.target.value;
+}
+const render_opts = document.querySelectorAll('input[name="render"]');
+render_opts.forEach((opt)=>{
+    opt.addEventListener("change", change_render_method);
+});
+
+const amb_lt_picker = document.querySelector('#amb_lt');
+amb_lt_picker.style.visibility = "hidden";
+amb_lt_picker.addEventListener("input", change_amb_lt);
+
+
+//=============================3d Controls=============================
+let dragging = false;
+let x = 0;
+let y = 0;
+let sensitivity = 0.0001;
+
+window.addEventListener("keydown", (e) => {
+    e.preventDefault();
+    if (e.repeat) return ;
+    if (dragging) return;
+    if (e.code==="Space") paused = !paused;
+});
+
+const clamp = (s, e, v) => Math.min(e, Math.max(s, v));
+window.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    dz += e.deltaY * -0.01;
+    dz = clamp(1, 7, dz);
+});
+
+window.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    x = e.offsetX;
+    y = e.offsetY;
+});
+
+window.addEventListener("pointermove", (e) => {
+    if(dragging) {
+	init_a.yz = clamp(-359, 360, init_a.yz + (y - e.offsetY)*sensitivity);
+	init_a.xz = clamp(-359, 360, init_a.xz - (x - e.offsetX)*sensitivity);
+    }
+});
+
+window.addEventListener("pointerup", (e) => {
+    dragging = false;
+    init_a.yz = clamp(-359, 360, init_a.yz + (y - e.offsetY)*sensitivity);
+    init_a.xz = clamp(-359, 360, init_a.xz - (x - e.offsetX)*sensitivity);
+    console.log(init_a);
+});
